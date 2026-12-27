@@ -32,10 +32,14 @@ class CommentsViewState extends State<CommentsView> {
   int _requestGeneration = 0;
 
   /// Bumped on every load, so an older in-flight load cannot overwrite a
-  /// newer one for the same request, and when a post is accepted, so a
-  /// load whose snapshot predates that post cannot overwrite the appended
-  /// comment (issue #131).
+  /// newer one for the same request.
   int _loadGeneration = 0;
+
+  /// Comments accepted locally while the current load generation is in flight.
+  /// Reconciled into the loaded snapshot when that load finishes so neither
+  /// the just-posted comment (issue #131) nor other users' comments fetched by
+  /// the reload are dropped.
+  final List<FeatureRequestComment> _postedDuringLoad = [];
 
   /// Page cap for loading the thread, mirroring the client-side walk guard.
   static const int _maxCommentPages = 100;
@@ -60,6 +64,7 @@ class CommentsViewState extends State<CommentsView> {
       _isPosting = false;
       _textController.clear();
       _replyingTo = null;
+      _postedDuringLoad.clear();
       _loadComments();
     }
   }
@@ -78,6 +83,7 @@ class CommentsViewState extends State<CommentsView> {
     final requestId = widget.featureRequestId;
     final requestGeneration = _requestGeneration;
     final loadGeneration = ++_loadGeneration;
+    _postedDuringLoad.clear();
     try {
       // Walk the paginated comments endpoint so long threads load completely,
       // capturing the server-reported thread total for the header count. The
@@ -104,17 +110,43 @@ class CommentsViewState extends State<CommentsView> {
         cursor = next;
       }
       if (_isCurrentLoad(requestId, requestGeneration, loadGeneration)) {
+        final merged = List<FeatureRequestComment>.of(all);
+        var appended = 0;
+        if (_postedDuringLoad.isNotEmpty) {
+          final existingIds = merged
+              .map((c) => c.id.trim())
+              .where((id) => id.isNotEmpty)
+              .toSet();
+          for (final posted in _postedDuringLoad) {
+            final postedId = posted.id.trim();
+            if (postedId.isEmpty || existingIds.add(postedId)) {
+              merged.add(posted);
+              appended++;
+            }
+          }
+        }
+        int? reconciledTotal = total;
+        if (reconciledTotal != null) {
+          reconciledTotal += appended;
+          final visibleCount = merged.where((c) => !c.isHidden).length;
+          if (reconciledTotal < visibleCount) {
+            reconciledTotal = visibleCount;
+          }
+        }
         setState(() {
-          _comments = all;
-          _totalComments = total;
+          _comments = merged;
+          _totalComments = reconciledTotal;
           _loadError = null;
           _isLoading = false;
+          _postedDuringLoad.clear();
         });
       }
     } catch (e) {
       if (_isCurrentLoad(requestId, requestGeneration, loadGeneration)) {
         setState(() {
-          _loadError = e;
+          if (_postedDuringLoad.isEmpty) {
+            _loadError = e;
+          }
           _isLoading = false;
         });
       }
@@ -169,18 +201,13 @@ class CommentsViewState extends State<CommentsView> {
 
       if (_isCurrentRequest(requestId, requestGeneration)) {
         setState(() {
-          // The server has accepted the comment, so any load still in flight
-          // that began before this post is stale by definition: its snapshot
-          // predates the accepted comment, and applying it after the append
-          // below would hide the posted comment and regress the header total
-          // (issue #131). Bumping the generation invalidates exactly those
-          // loads; clearing _isLoading and _loadError ensures an invalidated
-          // retry (which set _isLoading = true) or earlier failed reload
-          // cannot leave the widget stuck on a spinner or stale error state.
-          // A load that already landed stays untouched — the append falls on
-          // top of its fresh list — and a post that fails bumps nothing, so a
-          // concurrent reload still applies.
-          _loadGeneration++;
+          // Record the accepted post so any in-flight load from the current
+          // generation reconciles it into its snapshot instead of hiding it or
+          // discarding other users' new comments (issue #131). Clearing
+          // _isLoading and _loadError ensures an overlapping retry or earlier
+          // failed reload does not leave the widget stuck on a spinner or
+          // stale error state.
+          _postedDuringLoad.add(newComment);
           _isLoading = false;
           _loadError = null;
           _comments.add(newComment);

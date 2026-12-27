@@ -775,15 +775,17 @@ void main() {
       expect(find.text('Body of cm_posted'), findsOneWidget);
       expect(find.text('Comments (2)'), findsOneWidget);
 
-      // Only then does the pre-post snapshot land. Applying it would hide
-      // the posted comment and regress the header to the stale total, so
-      // it must be discarded wholesale (issue #131).
-      reloadPage.complete(commentsPage(['cm_1'], 1));
+      // Only then does the pre-post snapshot land, including another user's
+      // new comment (cm_other) fetched before this post reached the server.
+      // Reconciling must keep the foreign comment AND the posted comment,
+      // and reconcile the header total without regressing (issue #131).
+      reloadPage.complete(commentsPage(['cm_1', 'cm_other'], 2));
       await tester.pumpAndSettle();
 
-      expect(find.text('Body of cm_posted'), findsOneWidget);
       expect(find.text('Body of cm_1'), findsOneWidget);
-      expect(find.text('Comments (2)'), findsOneWidget);
+      expect(find.text('Body of cm_other'), findsOneWidget);
+      expect(find.text('Body of cm_posted'), findsOneWidget);
+      expect(find.text('Comments (3)'), findsOneWidget);
 
       await reloading;
     });
