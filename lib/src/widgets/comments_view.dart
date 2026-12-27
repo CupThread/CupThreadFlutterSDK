@@ -174,10 +174,15 @@ class CommentsViewState extends State<CommentsView> {
           // predates the accepted comment, and applying it after the append
           // below would hide the posted comment and regress the header total
           // (issue #131). Bumping the generation invalidates exactly those
-          // loads. A load that already landed stays untouched — the append
-          // falls on top of its fresh list — and a post that fails bumps
-          // nothing, so a concurrent reload still applies.
+          // loads; clearing _isLoading and _loadError ensures an invalidated
+          // retry (which set _isLoading = true) or earlier failed reload
+          // cannot leave the widget stuck on a spinner or stale error state.
+          // A load that already landed stays untouched — the append falls on
+          // top of its fresh list — and a post that fails bumps nothing, so a
+          // concurrent reload still applies.
           _loadGeneration++;
+          _isLoading = false;
+          _loadError = null;
           _comments.add(newComment);
           if (_totalComments != null) _totalComments = _totalComments! + 1;
           _textController.clear();

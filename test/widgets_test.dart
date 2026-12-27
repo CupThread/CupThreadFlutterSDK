@@ -881,5 +881,114 @@ void main() {
 
       await reloading;
     });
+
+    testWidgets('an accepted post that invalidates an in-flight retry clears the loading spinner',
+        (tester) async {
+      final retryPage = Completer<http.Response>();
+      final postResponse = Completer<http.Response>();
+      var commentsRequests = 0;
+
+      http.Response commentsPage(List<String> ids, int total) => http.Response(
+            jsonEncode({
+              'comments': ids.map(commentJson).toList(),
+              'total': total,
+              'hasMore': false,
+              'nextCursor': null,
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+
+      final mockHttpClient = MockClient((request) async {
+        if (request.url.path == '/api/v1/feature-requests/fr_trunc/comments') {
+          if (request.method == 'GET') {
+            commentsRequests++;
+            if (commentsRequests == 1) {
+              return commentsPage([], 0);
+            }
+            if (commentsRequests == 2) {
+              return http.Response('{"error":"server error"}', 500);
+            }
+            return retryPage.future;
+          }
+          if (request.method == 'POST') {
+            return postResponse.future;
+          }
+        }
+        return http.Response('{"error":"not found"}', 404);
+      });
+
+      final client = FeedbackClient(
+        FeedbackClientConfig(
+          baseUrl: 'https://api.cupthread.com',
+          appKey: 'app_test_123',
+        ),
+        httpClient: mockHttpClient,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CupThreadTheme(
+            client: client,
+            userToken: 'user_tok_1',
+            child: const Scaffold(
+              body: SingleChildScrollView(
+                child: CommentsView(featureRequestId: 'fr_trunc'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Comments (0)'), findsOneWidget);
+
+      // Start posting a comment on an empty thread.
+      await tester.enterText(find.byType(TextField), 'From the test');
+      await tester.tap(find.text('Send'));
+      await tester.pump();
+
+      // While the post is still in flight, a reload fails and shows the Retry
+      // button because there are no visible comments yet.
+      final state = tester.state<CommentsViewState>(find.byType(CommentsView));
+      final failedReload = state.reload();
+      await tester.pump();
+      await tester.pump();
+      await failedReload;
+
+      expect(find.text('Retry'), findsOneWidget);
+
+      // Tapping Retry sets _isLoading = true and starts a third GET that hangs.
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // The post now succeeds and invalidates the in-flight retry. Clearing
+      // _isLoading and _loadError prevents the spinner from staying stuck.
+      postResponse.complete(
+        http.Response(
+          jsonEncode({'comment': commentJson('cm_posted')}),
+          201,
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('Body of cm_posted'), findsOneWidget);
+      expect(find.text('Comments (1)'), findsOneWidget);
+      expect(find.text('Send'), findsOneWidget);
+
+      // Releasing the invalidated retry must neither overwrite the posted
+      // comment nor restore a loading/error state.
+      retryPage.complete(commentsPage([], 0));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('Body of cm_posted'), findsOneWidget);
+      expect(find.text('Comments (1)'), findsOneWidget);
+      expect(commentsRequests, 3);
+    });
   });
 }
